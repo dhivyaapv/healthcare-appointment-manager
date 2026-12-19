@@ -40,9 +40,7 @@ The system provides a modern React-based frontend and a FastAPI backend with dat
   * PostgreSQL database
   * SQLAlchemy ORM for database operations
 
-* 🤖 **LLM Integration**
-
-  * Backend utilities for integrating language-model-based functionality
+* 🤖 **AI Symptom Triage & Visit Summaries** (see [AI architecture](#-ai-architecture))
 
 * 🌐 **REST API**
 
@@ -329,3 +327,45 @@ GitHub: [@dhivyaapv](https://github.com/dhivyaapv)
 ## 📄 License
 
 This project is intended for educational and development purposes.
+
+## 🤖 AI Architecture
+
+Patients describe symptoms in free text; the system turns that into a **structured, safety-checked triage note** for the doctor and a **plain-language summary** for the patient after the visit.
+
+```
+patient text ─► sanitise ─► red-flag rules ─┐
+                    │                        ├─► merge: urgency = max(LLM, rules) ─► TriageResult
+                    └──► LLM (JSON mode) ─► pydantic validation ─► 1 repair retry ─┘
+                                   └─ on failure: rules-only fallback + "needs manual review"
+```
+
+| Concern | How it is handled |
+|---|---|
+| Reliable structured output | Groq JSON mode + strict Pydantic schema + one automatic repair retry (`app/ai/triage.py`) |
+| Patient safety | Deterministic red-flag rules (chest pain, stroke signs, suicidal ideation, anaphylaxis…) that can only **raise** urgency; emergency banner with 112/108 and a crisis line (`app/ai/rules.py`) |
+| Hallucination control | Recommended specialty is constrained to specialties that exist in the DB; post-visit summary may only use facts from the doctor's notes |
+| Prompt injection | Patient text is length-limited, stripped of control chars/tag break-outs and passed as delimited *data*; the model is told never to follow instructions inside it |
+| Resilience | LLM calls run in a threadpool (don't block FastAPI's event loop); an LLM outage never blocks booking |
+| Cost / abuse | Per-user rate limit on `/ai/triage` |
+| Measurement | Labelled eval set + runner reporting **under-triage rate** and emergency recall (`evals/`) |
+
+**Endpoints:** `POST /ai/triage` (live preview, nothing stored) · `POST /appointments/book` (accepts `symptoms`, stores triage) · `GET /appointments/doctor` (patient name + urgency, most urgent first) · `POST /appointments/{id}/visit-notes` (generates patient summary) · `DELETE /appointments/{id}` (cancel).
+
+### Run the tests and evals
+```bash
+cd backend
+pip install -r requirements-dev.txt
+pytest                              # 15 tests, LLM mocked, SQLite - no key needed
+python -m evals.run_eval --mode rules   # offline safety-layer check
+GROQ_API_KEY=... python -m evals.run_eval --mode full   # LLM + rules; writes evals/last_report.json
+```
+Put your own `--mode full` numbers here once you have run them.
+
+### Database migration (existing Postgres)
+`completed` was added to the appointment status enum. `create_all` does not alter an existing enum, so run once:
+```sql
+ALTER TYPE appointmentstatus ADD VALUE IF NOT EXISTS 'COMPLETED';  -- check labels with \dT+ appointmentstatus
+```
+
+### Limitations
+Not a medical device and not a diagnosis tool. Red-flag rules are English-only regex with simple negation handling. The eval set is small (25 hand-written cases) and was written alongside the rules, so treat it as a regression suite, not clinical validation. Do not send real patient data to a third-party LLM without consent and a data-processing agreement.

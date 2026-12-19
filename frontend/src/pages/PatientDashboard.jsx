@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import styled from "styled-components";
 import { useAuth } from "../context/AuthContext";
 import api from "../api";
+import AiTriage, { UrgencyBadge, parseSummary } from "../components/AiTriage";
 
 const AVAILABLE_SLOTS = [
   "09:00 AM", "09:30 AM",
@@ -145,6 +146,7 @@ export default function PatientDashboard() {
         doctor_id: parsedDocId,
         appointment_time: `${selectedDate}T${formattedTime}`,
         notes: symptoms.trim() || "None specified",
+        symptoms: symptoms.trim() || undefined,
       };
 
       await api.post("/appointments/book", payload);
@@ -555,6 +557,16 @@ export default function PatientDashboard() {
                   />
                 </FormGroup>
 
+                <AiTriage
+                  symptoms={symptoms}
+                  onSuggestSpecialty={(s) => {
+                    if (departments.includes(s)) {
+                      setSelectedDepartment(s);
+                      setSelectedDoctor("");
+                    }
+                  }}
+                />
+
                 <SubmitButton
                   type="submit"
                   disabled={isSubmitting}
@@ -794,14 +806,23 @@ export default function PatientDashboard() {
               <SymptomBox>
 
                 <strong>
-                  🤖 AI Pre-Visit Intake Record:
+                  🤖 AI Pre-Visit Intake Record: <UrgencyBadge level={appt.urgency_level} />
                 </strong>
 
                 <p>
-                  {apptSymptoms}
+                  {parseSummary(appt.ai_pre_visit_summary)?.chief_complaint || apptSymptoms}
                 </p>
 
               </SymptomBox>
+
+              {appt.ai_post_visit_summary && (
+                <SymptomBox style={{ marginTop: "12px" }}>
+                  <strong>📝 Your visit summary</strong>
+                  <p style={{ whiteSpace: "pre-wrap" }}>
+                    {appt.ai_post_visit_summary}
+                  </p>
+                </SymptomBox>
+              )}
 
               <CardActions>
 

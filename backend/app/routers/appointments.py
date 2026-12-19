@@ -2,12 +2,21 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List, Dict, Any
 from datetime import timedelta
+from fastapi.concurrency import run_in_threadpool
+import json
 
 from app.database import get_db
 from app import models, schemas, auth
 from app.email_utils import send_email
 from app.google_calendar_utils import create_calendar_event, delete_calendar_event
 from app.llm_utils import generate_pre_visit_summary, generate_post_visit_summary
+
+
+def _specialties(db: Session):
+    return sorted({d.specialty for d in db.query(models.Doctor).all() if d.specialty})
+
+
+URGENCY_ORDER = {"Emergency": 0, "High": 1, "Medium": 2, "Low": 3, None: 4}
 
 router = APIRouter(
     prefix="/appointments",
@@ -99,6 +108,12 @@ async def book_appointment(
         notes=getattr(appointment_data, "reason", None) or getattr(appointment_data, "notes", None),
         status="confirmed"
     )
+    if appointment_data.symptoms and appointment_data.symptoms.strip():
+        # Blocking SDK call -> run off the event loop; never lets an LLM failure break booking.
+        ai = await run_in_threadpool(generate_pre_visit_summary, appointment_data.symptoms, _specialties(db))
+        new_appointment.symptoms = appointment_data.symptoms.strip()
+        new_appointment.urgency_level = ai["urgency_level"]
+        new_appointment.ai_pre_visit_summary = ai["summary"]
     db.add(new_appointment)
     db.commit()
     db.refresh(new_appointment)
@@ -157,7 +172,7 @@ def submit_symptoms(
     if appointment.patient_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized.")
 
-    result = generate_pre_visit_summary(data.symptoms)
+    result = generate_pre_visit_summary(data.symptoms, _specialties(db))
 
     appointment.symptoms = data.symptoms
     appointment.ai_pre_visit_summary = result["summary"]
@@ -198,7 +213,7 @@ def submit_visit_notes(
     appointment.doctor_notes = data.doctor_notes
     appointment.prescription = data.prescription
     appointment.ai_post_visit_summary = patient_summary
-    appointment.status = "completed"
+    appointment.status = models.AppointmentStatus.COMPLETED
 
     db.commit()
     db.refresh(appointment)
@@ -207,3 +222,58 @@ def submit_visit_notes(
         "message": "Visit notes submitted successfully.",
         "ai_post_visit_summary": appointment.ai_post_visit_summary
     }
+
+
+# 7. DOCTOR VIEW: appointments with patient name + AI triage, most urgent first
+@router.get("/doctor")
+def get_doctor_appointments(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    doctor_profile = db.query(models.Doctor).filter(models.Doctor.user_id == current_user.id).first()
+    if not doctor_profile:
+        raise HTTPException(status_code=403, detail="Doctor profile required.")
+    rows = (
+        db.query(models.Appointment, models.User.full_name)
+        .join(models.User, models.Appointment.patient_id == models.User.id)
+        .filter(models.Appointment.doctor_id == doctor_profile.id)
+        .all()
+    )
+    out = []
+    for appt, patient_name in rows:
+        out.append({
+            "id": appt.id,
+            "patient_name": patient_name,
+            "date": appt.appointment_time.isoformat(),
+            "status": getattr(appt.status, "value", appt.status),
+            "symptoms": appt.symptoms or appt.notes,
+            "urgency_level": appt.urgency_level,
+            "ai_pre_visit_summary": appt.ai_pre_visit_summary,
+            "doctor_notes": appt.doctor_notes,
+            "prescription": appt.prescription,
+            "ai_post_visit_summary": appt.ai_post_visit_summary,
+        })
+    out.sort(key=lambda a: (URGENCY_ORDER.get(a["urgency_level"], 4), a["date"]))
+    return out
+
+
+# 8. CANCEL (patient). Soft-cancel so history is preserved.
+@router.delete("/{appointment_id}")
+def cancel_appointment(
+    appointment_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    appt = db.query(models.Appointment).filter(models.Appointment.id == appointment_id).first()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    if appt.patient_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized.")
+    appt.status = models.AppointmentStatus.CANCELLED
+    if appt.google_event_id:
+        try:
+            delete_calendar_event(appt.google_event_id)
+        except Exception as e:
+            print(f"Calendar delete note: {e}")
+    db.commit()
+    return {"message": "Appointment cancelled."}

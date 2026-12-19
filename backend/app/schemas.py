@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime, time, date
 from typing import Optional
 
@@ -80,6 +80,7 @@ class AppointmentCreate(BaseModel):
     doctor_id: int
     appointment_time: datetime
     notes: Optional[str] = None
+    symptoms: Optional[str] = Field(default=None, max_length=2000)
 
 
 class AppointmentOut(BaseModel):
@@ -90,6 +91,12 @@ class AppointmentOut(BaseModel):
     status: str
     notes: Optional[str]
     google_event_id: Optional[str] = None
+    symptoms: Optional[str] = None
+    urgency_level: Optional[str] = None
+    ai_pre_visit_summary: Optional[str] = None
+    doctor_notes: Optional[str] = None
+    prescription: Optional[str] = None
+    ai_post_visit_summary: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -98,7 +105,11 @@ class AppointmentOut(BaseModel):
 # --- SYMPTOM & VISIT NOTES SCHEMAS ---
 
 class SymptomSubmit(BaseModel):
-    symptoms: str
+    symptoms: str = Field(min_length=3, max_length=2000)
+
+
+class TriageRequest(BaseModel):
+    symptoms: str = Field(min_length=3, max_length=2000)
 
 
 class VisitNotesSubmit(BaseModel):

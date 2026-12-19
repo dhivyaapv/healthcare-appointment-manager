@@ -1,13 +1,18 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import styled from "styled-components";
 import { useAuth } from "../context/AuthContext";
 import api from "../api";
+import { UrgencyBadge, parseSummary } from "../components/AiTriage";
 
 export default function DoctorDashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [appointments, setAppointments] = useState([]);
+  const [openId, setOpenId] = useState(null);
+  const [notes, setNotes] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
 
   useEffect(() => {
     fetchDoctorAppointments();
@@ -19,6 +24,25 @@ export default function DoctorDashboard() {
       setAppointments(res.data);
     } catch (err) {
       console.error("Failed to load appointments", err);
+    }
+  };
+
+  const submitNotes = async (id) => {
+    const n = notes[id] || {};
+    if (!n.doctor_notes?.trim()) return;
+    setSaving(true);
+    setMsg("");
+    try {
+      await api.post(`/appointments/${id}/visit-notes`, {
+        doctor_notes: n.doctor_notes,
+        prescription: n.prescription || null,
+      });
+      setMsg("Visit notes saved. A patient-friendly summary was generated.");
+      await fetchDoctorAppointments();
+    } catch {
+      setMsg("Could not save visit notes. Please try again.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -49,6 +73,7 @@ export default function DoctorDashboard() {
       <MainContent>
         <Card>
           <CardTitle>🩺 Patient Appointments & Consultations</CardTitle>
+          {msg && <p style={{ color: "#38bdf8" }}>{msg}</p>}
           {appointments.length === 0 ? (
             <EmptyState>No scheduled patient consultations found.</EmptyState>
           ) : (
@@ -56,22 +81,85 @@ export default function DoctorDashboard() {
               <thead>
                 <tr>
                   <th>Patient Name</th>
+                  <th>Urgency</th>
                   <th>Date & Time</th>
                   <th>Symptoms / Notes</th>
                   <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                {appointments.map((apt) => (
-                  <tr key={apt.id}>
-                    <td><strong>{apt.patient_name}</strong></td>
-                    <td>{new Date(apt.date).toLocaleString()}</td>
-                    <td>{apt.symptoms}</td>
-                    <td>
-                      <StatusBadge status={apt.status}>{apt.status}</StatusBadge>
-                    </td>
-                  </tr>
-                ))}
+                {appointments.map((apt) => {
+                  const ai = parseSummary(apt.ai_pre_visit_summary);
+                  return (
+                    <Fragment key={apt.id}>
+                      <tr
+                        onClick={() => setOpenId(openId === apt.id ? null : apt.id)}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <td><strong>{apt.patient_name}</strong></td>
+                        <td><UrgencyBadge level={apt.urgency_level} /></td>
+                        <td>{new Date(apt.date).toLocaleString()}</td>
+                        <td>{ai?.chief_complaint || apt.symptoms}</td>
+                        <td>
+                          <StatusBadge status={apt.status}>{apt.status}</StatusBadge>
+                        </td>
+                      </tr>
+                      {openId === apt.id && (
+                        <tr>
+                          <td colSpan={5}>
+                            <Detail>
+                              {ai ? (
+                                <>
+                                  <p><b>Patient said:</b> {apt.symptoms}</p>
+                                  {ai.duration && <p><b>Duration:</b> {ai.duration}</p>}
+                                  {ai.symptoms_extracted?.length > 0 && (
+                                    <p><b>Symptoms:</b> {ai.symptoms_extracted.join(", ")}</p>
+                                  )}
+                                  {ai.red_flags?.length > 0 && (
+                                    <p><b>⚠️ Red flags:</b> {ai.red_flags.join(", ")}</p>
+                                  )}
+                                  {ai.needs_manual_review && (
+                                    <p><b>AI unavailable</b> — please review the symptoms manually.</p>
+                                  )}
+                                  {ai.suggested_questions?.length > 0 && (
+                                    <>
+                                      <b>Suggested questions:</b>
+                                      <ul>{ai.suggested_questions.map((q) => <li key={q}>{q}</li>)}</ul>
+                                    </>
+                                  )}
+                                  <small>AI-generated triage support — not a diagnosis.</small>
+                                </>
+                              ) : (
+                                <p>{apt.ai_pre_visit_summary || apt.symptoms || "No symptoms recorded."}</p>
+                              )}
+
+                              {apt.status !== "completed" && apt.status !== "cancelled" ? (
+                                <NotesForm onClick={(e) => e.stopPropagation()}>
+                                  <textarea
+                                    rows="3"
+                                    placeholder="Clinical notes"
+                                    value={notes[apt.id]?.doctor_notes || ""}
+                                    onChange={(e) => setNotes({ ...notes, [apt.id]: { ...notes[apt.id], doctor_notes: e.target.value } })}
+                                  />
+                                  <input
+                                    placeholder="Prescription (drug, dose, timing)"
+                                    value={notes[apt.id]?.prescription || ""}
+                                    onChange={(e) => setNotes({ ...notes, [apt.id]: { ...notes[apt.id], prescription: e.target.value } })}
+                                  />
+                                  <button type="button" disabled={saving} onClick={() => submitNotes(apt.id)}>
+                                    {saving ? "Saving…" : "Complete visit & generate patient summary"}
+                                  </button>
+                                </NotesForm>
+                              ) : apt.ai_post_visit_summary ? (
+                                <p style={{ whiteSpace: "pre-wrap" }}><b>Patient summary sent:</b> {apt.ai_post_visit_summary}</p>
+                              ) : null}
+                            </Detail>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </Table>
           )}
@@ -191,4 +279,16 @@ const StatusBadge = styled.span`
   font-weight: 600;
   background: ${(props) => (props.status === "confirmed" ? "rgba(16, 185, 129, 0.2)" : "rgba(245, 158, 11, 0.2)")};
   color: ${(props) => (props.status === "confirmed" ? "#10b981" : "#f59e0b")};
+`;
+
+const Detail = styled.div`
+  background: rgba(255, 255, 255, 0.04); border-radius: 10px; padding: 16px 20px; font-size: 0.9rem; line-height: 1.5;
+  p { margin: 4px 0; } ul { margin: 4px 0 8px 18px; padding: 0; } small { color: #94a3b8; }
+`;
+
+const NotesForm = styled.div`
+  display: flex; flex-direction: column; gap: 10px; margin-top: 14px;
+  textarea, input { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0b0f19; color: #f8fafc; font-family: inherit; }
+  button { align-self: flex-start; padding: 10px 16px; border: none; border-radius: 8px; background: #0284c7; color: #fff; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
 `;

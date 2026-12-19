@@ -4,7 +4,7 @@ from sqlalchemy import text
 from app.database import get_db, engine
 from app import models
 from app.routers import auth_routers  # 👈 Changed from auth_routes to auth_routers
-from app.routers import auth_routers, appointments
+from app.routers import auth_routers, appointments, ai
 from fastapi.middleware.cors import CORSMiddleware
 # Build all tables if they don't exist yet
 models.Base.metadata.create_all(bind=engine)
@@ -21,6 +21,7 @@ app.add_middleware(
 # Include the authentication endpoints into the app
 app.include_router(auth_routers.router)  # 👈 Changed from auth_routes to auth_routers
 app.include_router(appointments.router)
+app.include_router(ai.router)
 @app.get("/")
 def home():
     return {"message": "Welcome to the Healthcare Appointment Manager API!"}

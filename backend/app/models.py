@@ -13,6 +13,7 @@ class AppointmentStatus(str, enum.Enum):
     PENDING = "pending"
     CONFIRMED = "confirmed"
     CANCELLED = "cancelled"
+    COMPLETED = "completed"
 
 class User(Base):
     __tablename__ = "users"
