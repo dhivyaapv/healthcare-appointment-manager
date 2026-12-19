@@ -4,6 +4,8 @@ from typing import List, Dict, Any
 from datetime import timedelta
 from fastapi.concurrency import run_in_threadpool
 import json
+from datetime import date as date_type
+from app.scheduling import compute_slots
 
 from app.database import get_db
 from app import models, schemas, auth
@@ -80,6 +82,14 @@ async def book_appointment(
     doctor = db.query(models.Doctor).filter(models.Doctor.id == appointment_data.doctor_id).first()
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor profile not found.")
+
+    # Time must be one of this doctor's real, free slots (own hours, not lunch, not on leave, not past)
+    free = {s["time"] for s in compute_slots(db, doctor, appointment_data.appointment_time.date()) if s["available"]}
+    if appointment_data.appointment_time.strftime("%H:%M") not in free:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That time is not available for this doctor. Please pick one of the free slots.",
+        )
 
     # Check for Double-Booking
     existing_booking = db.query(models.Appointment).filter(
@@ -277,3 +287,12 @@ def cancel_appointment(
             print(f"Calendar delete note: {e}")
     db.commit()
     return {"message": "Appointment cancelled."}
+
+
+# 9. FREE/BOOKED SLOTS FOR ONE DOCTOR ON ONE DATE
+@router.get("/available-slots")
+def available_slots(doctor_id: int, date: date_type, db: Session = Depends(get_db)):
+    doctor = db.query(models.Doctor).filter(models.Doctor.id == doctor_id).first()
+    if not doctor:
+        raise HTTPException(status_code=404, detail="Doctor not found.")
+    return compute_slots(db, doctor, date)

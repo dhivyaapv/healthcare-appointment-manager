@@ -6,6 +6,9 @@ from app import models
 from app.routers import auth_routers  # 👈 Changed from auth_routes to auth_routers
 from app.routers import auth_routers, appointments, ai
 from fastapi.middleware.cors import CORSMiddleware
+import os
+from app.database import SessionLocal
+from app.seed import seed_demo_doctors
 # Build all tables if they don't exist yet
 models.Base.metadata.create_all(bind=engine)
 
@@ -22,6 +25,22 @@ app.add_middleware(
 app.include_router(auth_routers.router)  # 👈 Changed from auth_routes to auth_routers
 app.include_router(appointments.router)
 app.include_router(ai.router)
+@app.on_event("startup")
+def seed_doctors_if_empty():
+    """If the doctors table is empty (fresh/reset DB), fill it with demo doctors."""
+    if os.getenv("SEED_DEMO_DOCTORS", "true").lower() != "true":
+        return
+    db = SessionLocal()
+    try:
+        added = seed_demo_doctors(db)
+        if added:
+            print(f"Seeded {added} demo doctors.")
+    except Exception as e:  # never stop the API from starting
+        print(f"Doctor seeding skipped: {e}")
+    finally:
+        db.close()
+
+
 @app.get("/")
 def home():
     return {"message": "Welcome to the Healthcare Appointment Manager API!"}

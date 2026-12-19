@@ -4,16 +4,6 @@ import { useAuth } from "../context/AuthContext";
 import api from "../api";
 import AiTriage, { UrgencyBadge, parseSummary } from "../components/AiTriage";
 
-const AVAILABLE_SLOTS = [
-  "09:00 AM", "09:30 AM",
-  "10:00 AM", "10:30 AM",
-  "11:00 AM", "11:30 AM",
-  "12:00 PM", "12:30 PM",
-  "02:00 PM", "02:30 PM",
-  "03:00 PM", "03:30 PM",
-  "04:00 PM", "04:30 PM"
-];
-
 export default function PatientDashboard() {
   const { user, logout } = useAuth();
 
@@ -30,6 +20,8 @@ export default function PatientDashboard() {
   const [symptoms, setSymptoms] = useState("");
   const [bookingMessage, setBookingMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [slots, setSlots] = useState([]);
+  const [slotsLoading, setSlotsLoading] = useState(false);
 
   const displayName =
     user?.full_name ||
@@ -42,6 +34,33 @@ export default function PatientDashboard() {
   useEffect(() => {
     fetchDashboardData();
   }, []);
+
+  // Load this doctor's real free/booked slots whenever doctor or date changes
+  useEffect(() => {
+    setSelectedTime("");
+    setSlots([]);
+    if (!selectedDoctor || !selectedDate) return undefined;
+
+    let cancelled = false;
+    setSlotsLoading(true);
+    api
+      .get("/appointments/available-slots", {
+        params: { doctor_id: selectedDoctor, date: selectedDate },
+      })
+      .then((res) => {
+        if (!cancelled) setSlots(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (!cancelled) setSlots([]);
+      })
+      .finally(() => {
+        if (!cancelled) setSlotsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDoctor, selectedDate]);
 
   const fetchDashboardData = async () => {
     setLoading(true);
@@ -122,29 +141,10 @@ export default function PatientDashboard() {
         throw new Error("Please select a valid doctor.");
       }
 
-      // Convert selected date + time into backend DateTime format
-      const timeMap = {
-        "09:00 AM": "09:00:00",
-        "09:30 AM": "09:30:00",
-        "10:00 AM": "10:00:00",
-        "10:30 AM": "10:30:00",
-        "11:00 AM": "11:00:00",
-        "11:30 AM": "11:30:00",
-        "12:00 PM": "12:00:00",
-        "12:30 PM": "12:30:00",
-        "02:00 PM": "14:00:00",
-        "02:30 PM": "14:30:00",
-        "03:00 PM": "15:00:00",
-        "03:30 PM": "15:30:00",
-        "04:00 PM": "16:00:00",
-        "04:30 PM": "16:30:00",
-      };
-
-      const formattedTime = timeMap[selectedTime];
 
       const payload = {
         doctor_id: parsedDocId,
-        appointment_time: `${selectedDate}T${formattedTime}`,
+        appointment_time: `${selectedDate}T${selectedTime}:00`,
         notes: symptoms.trim() || "None specified",
         symptoms: symptoms.trim() || undefined,
       };
@@ -416,6 +416,12 @@ export default function PatientDashboard() {
                 </AlertBanner>
               )}
 
+              {!loading && doctors.length === 0 && !errorMsg && (
+                <AlertBanner className="error">
+                  No doctors are available right now. Please try again shortly.
+                </AlertBanner>
+              )}
+
               <Form onSubmit={handleBookAppointment}>
 
                 <FormRow>
@@ -524,14 +530,26 @@ export default function PatientDashboard() {
                         setSelectedTime(e.target.value)
                       }
                       required
+                      disabled={!selectedDoctor || !selectedDate || slotsLoading}
                     >
                       <option value="">
-                        Select Working Slot
+                        {!selectedDoctor || !selectedDate
+                          ? "Pick doctor and date first"
+                          : slotsLoading
+                          ? "Loading slots..."
+                          : slots.some((slot) => slot.available)
+                          ? "Select time slot"
+                          : "No free slots on this date"}
                       </option>
 
-                      {AVAILABLE_SLOTS.map((slot) => (
-                        <option key={slot} value={slot}>
-                          {slot}
+                      {slots.map((slot) => (
+                        <option
+                          key={slot.time}
+                          value={slot.time}
+                          disabled={!slot.available}
+                        >
+                          {slot.label}
+                          {slot.available ? "" : ` (${slot.reason})`}
                         </option>
                       ))}
                     </select>

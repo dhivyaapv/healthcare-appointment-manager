@@ -82,3 +82,35 @@ def test_booking_survives_llm_outage(client, monkeypatch):
         "doctor_id": doc_id, "appointment_time": "2030-01-02T10:00:00", "symptoms": "sore throat"})
     assert b.status_code == 201 and b.json()["urgency_level"] == "Medium"
     assert json.loads(b.json()["ai_pre_visit_summary"])["needs_manual_review"] is True
+
+
+def test_slots_seed_and_no_clash(client, monkeypatch):
+    from app.database import SessionLocal
+    from app.seed import seed_demo_doctors, DEMO_DOCTORS
+
+    monkeypatch.setattr("app.ai.triage._call_llm", fake_llm)
+    with SessionLocal() as db:
+        assert seed_demo_doctors(db) == 0            # doctors already exist -> startup seed does nothing
+        assert seed_demo_doctors(db, only_if_empty=False) == len(DEMO_DOCTORS)
+        assert seed_demo_doctors(db, only_if_empty=False) == 0   # idempotent
+
+    docs = {d["full_name"]: d for d in client.get("/appointments/doctors-list").json()}
+    assert len({d["specialty"] for d in docs.values()}) >= 8
+    priya, vikram = docs["Priya Raman"], docs["Vikram Rao"]
+
+    morning = client.get("/appointments/available-slots", params={"doctor_id": priya["id"], "date": "2030-03-04"}).json()
+    afternoon = client.get("/appointments/available-slots", params={"doctor_id": vikram["id"], "date": "2030-03-04"}).json()
+    assert morning[0]["time"] == "09:00" and morning[-1]["time"] == "12:30"      # 9-13, 30 min
+    assert afternoon[0]["time"] == "14:00" and afternoon[1]["time"] == "14:15"   # 14-17, 15 min
+    assert all(s["time"] != "13:00" for s in morning + afternoon)                # lunch
+
+    patient = _auth(client, "pat3@example.com")
+    ok = client.post("/appointments/book", headers=patient, json={"doctor_id": priya["id"], "appointment_time": "2030-03-04T09:30:00"})
+    assert ok.status_code == 201
+    again = client.post("/appointments/book", headers=patient, json={"doctor_id": priya["id"], "appointment_time": "2030-03-04T09:30:00"})
+    assert again.status_code == 400                                              # double booking blocked
+    outside = client.post("/appointments/book", headers=patient, json={"doctor_id": priya["id"], "appointment_time": "2030-03-04T15:00:00"})
+    assert outside.status_code == 400                                            # outside her hours
+
+    after = client.get("/appointments/available-slots", params={"doctor_id": priya["id"], "date": "2030-03-04"}).json()
+    assert next(s for s in after if s["time"] == "09:30") ["reason"] == "booked"
